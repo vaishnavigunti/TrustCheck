@@ -1,145 +1,84 @@
 # TrustCheck Deployment Guide
 
-## Architecture
+## Production setup
 
-- **Frontend**: Next.js 15 deployed to Vercel
-- **Backend**: FastAPI deployed to Railway or Render
-- **Database**: Neon PostgreSQL (serverless)
+| Component | Provider | Configuration |
+| --- | --- | --- |
+| [Frontend](https://frontend-henna-delta-35.vercel.app) | Vercel | GitHub `main`, root `frontend` |
+| [API health](https://trustcheck-api-production.up.railway.app/health) | Railway | GitHub `main`, root `/backend`, config `/backend/railway.json` |
+| Database | Supabase | PostgreSQL session pooler on port 5432 |
 
-## Prerequisites
-
-- Vercel account
-- Railway or Render account
-- Neon PostgreSQL account
-
-## Environment Variables
+## Environment variables
 
 ### Frontend (Vercel)
+
+```dotenv
+NEXT_PUBLIC_API_URL=https://trustcheck-api-production.up.railway.app
 ```
-NEXT_PUBLIC_API_URL=https://your-api.railway.app
-```
 
-### Backend (Railway/Render)
-```
-# Database
-DATABASE_URL=postgresql+asyncpg://user:pass@host/db
-DATABASE_URL_SYNC=postgresql://user:pass@host/db
+The production API URL is also set in [`frontend/vercel.json`](frontend/vercel.json). Update it for a different deployment.
 
-# Security — generate a strong, unique key (the app refuses to start in
-# production with a weak/placeholder SECRET_KEY):
-#   python -c "import secrets; print(secrets.token_urlsafe(48))"
-SECRET_KEY=<output-of-the-command-above>
+### Backend (Railway)
 
-# CORS — comma-separated list of your real frontend origins (required in prod)
-CORS_ORIGINS=https://your-app.vercel.app
+Use the Supabase session pooler connection details. The app uses `postgresql+asyncpg` for requests and `postgresql` for Alembic migrations. Replace the placeholders with the project’s pooler user, URL-encoded database password, and host. Keep the database URLs and secret key in Railway’s environment variables.
 
-# Environment
+```dotenv
+DATABASE_URL=postgresql+asyncpg://POOLER_USER:ENCODED_PASSWORD@POOLER_HOST:5432/postgres?ssl=require
+DATABASE_URL_SYNC=postgresql://POOLER_USER:ENCODED_PASSWORD@POOLER_HOST:5432/postgres?sslmode=require
+SECRET_KEY=YOUR_RANDOM_SECRET
+CORS_ORIGINS=https://frontend-henna-delta-35.vercel.app
 APP_ENV=production
 DEBUG=false
 LOG_LEVEL=INFO
 ```
 
-## Deployment Steps
+Generate a unique secret key with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Use a comma-separated list in `CORS_ORIGINS` if you have multiple frontend domains.
 
-### 1. Database Setup (Neon)
+## Deploy from GitHub
 
-1. Create new project in Neon
-2. Create database
-3. Copy connection string
-4. Add to backend environment variables
+1. Confirm that the Supabase project is active and configure the database URLs in Railway.
+2. Connect the Railway API service to `vaishnavigunti/TrustCheck` on `main`. Set the root to `/backend` and the config file to `/backend/railway.json`. The startup command runs `alembic upgrade head` before starting Uvicorn.
+3. Connect the Vercel frontend to the same repository. Set the production branch to `main`, the root to `frontend`, and the API URL to the Railway service.
+4. Confirm that the Railway [health endpoint](https://trustcheck-api-production.up.railway.app/health) returns HTTP 200 and the Vercel [sign-in page](https://frontend-henna-delta-35.vercel.app/login) opens.
 
-### 2. Backend Deployment (Railway)
+## Post-deployment verification
 
-```bash
-cd backend
-railway login
-railway init
-railway up
-```
-
-Or connect GitHub repo to Railway for auto-deploy.
-
-### 3. Frontend Deployment (Vercel)
-
-```bash
-cd frontend
-vercel login
-vercel --prod
-```
-
-Or connect GitHub repo to Vercel.
-
-### 4. Database Migration
-
-After backend is deployed:
-
-```bash
-railway run alembic upgrade head
-```
-
-## Health Check
-
-- Backend: `https://your-api.railway.app/health`
-- Frontend: `https://your-app.vercel.app`
-
-## Post-Deployment Verification
-
-1. Test registration/login
-2. Create a verification
-3. Download a report
-4. Check all API endpoints
+1. Register and sign in with a test account.
+2. Submit a synthetic recruitment email that asks for an upfront fee. Check that TrustCheck flags the payment request.
+3. Generate and download the PDF report.
 
 ## Troubleshooting
 
-### CORS Issues
-Update `allowed_origins` in backend config with your Vercel domain.
+### Browser requests fail
 
-### Database Connection
-Verify `DATABASE_URL` includes correct async driver (`postgresql+asyncpg`).
+Set `CORS_ORIGINS` in Railway to the exact Vercel origin, including `https://`.
 
-### File Uploads
-Ensure `uploads/` directory is writable or configure external storage.
+### Database connection fails
+
+Check that the Supabase project is active and that both database URLs use its current session pooler host, port, and username. A paused Supabase project can cause Railway migrations to fail during startup. Resume the project and retry the backend deployment after Supabase reports it is online.
+
+### Report storage
+
+Generated PDFs are written to Railway’s temporary filesystem. Previously generated files can become unavailable after a redeploy. Verification records and report metadata are stored in Supabase. Durable PDF downloads require persistent file storage.
 
 ## Monitoring
 
-- Railway dashboard: CPU, memory, logs
-- Vercel analytics: Web vitals, errors
-- Neon dashboard: Database metrics
+- Railway dashboard for CPU, memory, and API logs
+- Vercel dashboard for deployment status and frontend errors
+- Supabase dashboard for PostgreSQL metrics and project status
 
-The backend emits structured JSON logs in production (`APP_ENV=production`).
-Watch for:
-- `Failed login` warnings (brute-force / credential stuffing)
-- `Rate limit exceeded` / `blocking for 5 minutes` (abuse)
-- `Blocked SSRF attempt` (attempts to reach internal hosts)
-- `Unhandled exception` (server errors — these never leak details to clients)
+The backend emits structured JSON logs in production. Monitor failed sign-ins, rate-limit events, blocked requests to internal hosts, and unhandled exceptions.
 
-## Production Security Checklist
+## Production security checklist
 
-Before going live, confirm:
+- [ ] Set `APP_ENV=production` and `DEBUG=false` on the backend.
+- [ ] Set a unique, randomly generated `SECRET_KEY`.
+- [ ] List only your frontend origins in `CORS_ORIGINS`.
+- [ ] Serve the frontend and backend over HTTPS and use TLS for PostgreSQL connections.
+- [ ] Verify that `alembic upgrade head` completed against production.
+- [ ] Keep `.env`, database files, and uploads out of Git. Rotate exposed credentials.
+- [ ] Confirm that `/docs` and `/redoc` are disabled in production.
 
-- [ ] `APP_ENV=production` and `DEBUG=false` are set on the backend.
-- [ ] `SECRET_KEY` is a unique 48+ char random value (app refuses weak keys in prod).
-- [ ] `CORS_ORIGINS` lists only your real frontend domain(s) — no wildcards.
-- [ ] HTTPS is enforced end-to-end (Vercel and Railway both serve TLS by
-      default; HSTS is sent automatically in production).
-- [ ] Database is **not** publicly reachable — restrict access to the backend
-      host / use the provider's private networking, and require SSL.
-- [ ] `alembic upgrade head` has been run against the production database.
-- [ ] `.env`, `*.db`, and `uploads/` are git-ignored and were never committed
-      (see `.gitignore`). Rotate `SECRET_KEY` if a real one ever leaked.
-- [ ] API docs are disabled in production (they are — `/docs` and `/redoc`
-      return 404 when `APP_ENV=production`).
+### Account email features planned
 
-### Not yet implemented (require an email provider)
-
-Two authentication features need an outbound email service (SendGrid / AWS SES /
-Postmark) plus SMTP credentials before they can function:
-
-- **Email verification** — the `users.email_verified` column exists but no
-  verification email is sent yet.
-- **Password reset** — only authenticated password *change* exists today; a
-  "forgot password" flow needs tokenized reset emails (store only the token
-  hash, expire after ~1 hour).
-
-Wire these up once an email provider is chosen; the data model already
-accommodates them.
+Account email confirmation and forgotten-password resets require an outbound email provider. TrustCheck’s received-message analysis uses submitted content and needs no outbound email service.
