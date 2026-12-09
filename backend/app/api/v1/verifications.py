@@ -1,5 +1,6 @@
 """Verification API routes."""
 
+import asyncio
 import hashlib
 import shutil
 from pathlib import Path
@@ -17,6 +18,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_client_ip, get_current_user, get_db
@@ -37,6 +39,7 @@ from app.schemas.verification import (
     VerificationResponse,
     VerificationSummaryResponse,
 )
+from app.services.verification.email_analyzer import analyze_email
 from app.services.verification_service import run_verification_in_background
 
 logger = get_logger(__name__)
@@ -162,9 +165,16 @@ async def create_verification(
     clients poll ``GET /verifications/{id}`` for the result.
     """
 
-    # Validate at least one target is provided
-    if not data.target_url and not data.recruiter_email:
-        raise ValidationError("Either target_url or recruiter_email must be provided")
+    has_offer_pdf = data.verification_type == VerificationType.OFFER_LETTER and data.file_id is not None
+    email_findings = None
+    if data.verification_type == VerificationType.EMAIL:
+        if data.email_message is None or data.target_url or data.recruiter_email:
+            raise ValidationError("Submit the email details or upload the original email for this verification.")
+        email_findings = await asyncio.to_thread(analyze_email, data.email_message)
+    elif data.email_message is not None:
+        raise ValidationError("Select Email Verification to submit an email message.")
+    elif not (data.target_url or data.recruiter_email or has_offer_pdf):
+        raise ValidationError("Provide a website, a recruiter email, or an uploaded offer letter PDF")
 
     # SSRF guard: reject URLs that point at internal / non-public addresses
     # before we ever queue an outbound fetch against them.
@@ -179,6 +189,19 @@ async def create_verification(
         except SSRFError as e:
             raise ValidationError(f"Invalid target URL: {e}")
 
+    uploaded_file = None
+    if data.file_id:
+        uploaded_file = await db.get(UploadedFile, data.file_id)
+        if uploaded_file is None:
+            raise NotFoundError("Uploaded PDF not found")
+        if uploaded_file.user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to use this file",
+            )
+        if not Path(uploaded_file.file_path).is_file():
+            raise NotFoundError("Uploaded PDF is unavailable. Upload it again.")
+
     # Create verification record
     verification = Verification(
         user_id=current_user.id,
@@ -191,25 +214,20 @@ async def create_verification(
     db.add(verification)
     await db.flush()
 
-    # If file uploaded, link it to this verification
+    # Claim the upload once, including if overlapping requests try to attach it.
     pdf_path = None
-    if data.file_id:
-        from sqlalchemy import select
-        from app.models.uploaded_file import UploadedFile
-
+    if uploaded_file is not None:
         result = await db.execute(
-            select(UploadedFile).where(UploadedFile.id == data.file_id)
+            update(UploadedFile)
+            .where(UploadedFile.id == uploaded_file.id, UploadedFile.verification_id.is_(None))
+            .values(verification_id=verification.id)
         )
-        uploaded_file = result.scalar_one_or_none()
-        # Ownership check: only the user who uploaded the file may attach it.
-        if uploaded_file and uploaded_file.user_id not in (None, current_user.id):
+        if result.rowcount == 0:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not authorized to use this file",
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This PDF is already attached to a verification. Upload it again to use it in a new one.",
             )
-        if uploaded_file:
-            uploaded_file.verification_id = verification.id
-            pdf_path = uploaded_file.file_path
+        pdf_path = uploaded_file.file_path
 
     # Commit so the record is visible to the background task's own session.
     await db.commit()
@@ -217,7 +235,7 @@ async def create_verification(
 
     # Run the verification after the response is sent.
     background_tasks.add_task(
-        run_verification_in_background, verification.id, pdf_path
+        run_verification_in_background, verification.id, pdf_path, email_findings
     )
 
     return VerificationResponse.model_validate(verification)

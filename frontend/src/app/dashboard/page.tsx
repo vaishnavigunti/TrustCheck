@@ -3,8 +3,7 @@
 import { useEffect, useState } from 'react';
 import {
   FileCheck, FileText, History, Shield, CheckCircle,
-  AlertTriangle, Clock, TrendingUp, BarChart3, Plus, ArrowRight,
-  Building2, UserCheck, Globe, Zap,
+  Clock, BarChart3, Plus, ArrowRight, Building2, UserCheck, Globe, Mail,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -23,6 +22,14 @@ interface Verification {
   created_at: string;
 }
 
+interface VerificationSummary {
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+  this_month: number;
+}
+
 // ── helpers ───────────────────────────────────────────────────────────────────
 function getGreeting(name?: string) {
   const h = new Date().getHours();
@@ -31,10 +38,11 @@ function getGreeting(name?: string) {
 }
 
 function typeLabel(t: string) {
-  return { company: 'Company', recruiter: 'Recruiter', offer_letter: 'Offer Letter', website: 'Website' }[t] ?? t;
+  return { email: 'Email', company: 'Company', recruiter: 'Recruiter', offer_letter: 'Offer Letter', website: 'Website' }[t] ?? t;
 }
 function typeIcon(t: string) {
   const cls = 'w-4 h-4';
+  if (t === 'email')        return <Mail className={cls} />;
   if (t === 'company')      return <Building2 className={cls} />;
   if (t === 'recruiter')    return <UserCheck className={cls} />;
   if (t === 'offer_letter') return <FileText className={cls} />;
@@ -54,36 +62,29 @@ export default function DashboardPage() {
   const { user } = useAuthStore();
   const [items, setItems]   = useState<Verification[]>([]);
   const [reports, setReports] = useState(0);
-  const [thisMonth, setThisMonth] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [summary, setSummary] = useState<VerificationSummary | null>(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     const load = async () => {
       try {
         const [verRes, repRes, sumRes] = await Promise.all([
-          api.get('/verifications/').catch(() => ({ data: { items: [] } })),
-          api.get('/reports/').catch(() => ({ data: { items: [] } })),
-          api.get('/verifications/summary').catch(() => ({ data: { this_month: 0 } })),
+          api.get('/verifications/', { params: { limit: 20 } }),
+          api.get('/reports/'),
+          api.get<VerificationSummary>('/verifications/summary'),
         ]);
         setItems(verRes.data.items || []);
-        setReports((repRes.data.items || []).length);
-        setThisMonth(sumRes.data?.this_month ?? 0);
-      } finally {
-        setLoading(false);
+        setReports(repRes.data.total);
+        setSummary(sumRes.data);
+      } catch {
+        setLoadError(true);
       }
     };
     load();
   }, []);
 
-  const total     = items.length;
-  const completed = items.filter(v => v.status === 'completed').length;
-  const pending   = items.filter(v => v.status === 'pending' || v.status === 'in_progress').length;
-  const failed    = items.filter(v => v.status === 'failed').length;
-  const successRate = total > 0 ? Math.round((completed / total) * 100) : 0;
-  const trustScore  = total > 0 ? Math.min(100, Math.round(successRate * 0.92 + (failed === 0 ? 8 : 0))) : 0;
-
   // Breakdown by type
-  const byType = ['company', 'recruiter', 'offer_letter', 'website'].map(t => ({
+  const byType = ['email', 'company', 'recruiter', 'offer_letter', 'website'].map(t => ({
     t, label: typeLabel(t), count: items.filter(v => v.verification_type === t).length,
   }));
   const maxCount = Math.max(...byType.map(b => b.count), 1);
@@ -103,8 +104,12 @@ export default function DashboardPage() {
     color: v.status === 'completed' ? 'bg-green-500' : v.status === 'failed' ? 'bg-red-500' : 'bg-amber-400',
   }));
 
+  if (loadError) {
+    return <p role="alert" className="rounded-xl border p-4 text-sm">Unable to load the dashboard. Refresh the page to try again.</p>;
+  }
+
   // ── skeleton ──
-  if (loading) {
+  if (!summary) {
     return (
       <div className="space-y-6 p-1">
         <div className="flex items-start justify-between">
@@ -114,9 +119,6 @@ export default function DashboardPage() {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {[...Array(4)].map((_,i) => <div key={i} className="skeleton h-28 rounded-2xl"/>)}
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[...Array(4)].map((_,i) => <div key={i} className="skeleton h-20 rounded-2xl"/>)}
-        </div>
         <div className="grid gap-4 lg:grid-cols-3">
           <div className="skeleton h-64 rounded-2xl lg:col-span-2"/>
           <div className="skeleton h-64 rounded-2xl"/>
@@ -124,6 +126,9 @@ export default function DashboardPage() {
       </div>
     );
   }
+
+  const { total, completed, pending, failed, this_month: thisMonth } = summary;
+  const completionRate = total > 0 ? Math.round((completed / total) * 100) : 0;
 
   return (
     <div className="space-y-6 animate-in">
@@ -151,7 +156,7 @@ export default function DashboardPage() {
           },
           {
             title: 'Completed', value: completed,
-            sub: `${successRate}% success rate`,
+            sub: `${completionRate}% completion · ${failed} failed`,
             icon: CheckCircle, iconBg: 'bg-green-50', iconCl: 'text-green-600',
           },
           {
@@ -177,43 +182,6 @@ export default function DashboardPage() {
               <p className="text-xs text-muted-foreground mt-1">{sub}</p>
             </CardContent>
           </Card>
-        ))}
-      </div>
-
-      {/* ── Trust metrics row ── */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          {
-            label: 'Trust Score', value: total > 0 ? `${trustScore}/100` : '—',
-            badge: trustScore >= 80 ? 'bg-green-100 text-green-800' : trustScore >= 60 ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800',
-            badgeText: trustScore >= 80 ? 'Low Risk' : trustScore >= 60 ? 'Medium Risk' : total === 0 ? 'No Data' : 'High Risk',
-            icon: Shield, iconCl: 'text-blue-500',
-          },
-          {
-            label: 'Success Rate', value: total > 0 ? `${successRate}%` : '—',
-            badge: 'bg-green-100 text-green-800', badgeText: 'This session',
-            icon: TrendingUp, iconCl: 'text-green-500',
-          },
-          {
-            label: 'This Month', value: thisMonth,
-            badge: 'bg-blue-100 text-blue-800', badgeText: 'Verifications',
-            icon: Zap, iconCl: 'text-amber-500',
-          },
-          {
-            label: 'Failed', value: failed,
-            badge: failed === 0 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800',
-            badgeText: failed === 0 ? 'All clear' : 'Needs review',
-            icon: AlertTriangle, iconCl: 'text-red-500',
-          },
-        ].map(({ label, value, badge, badgeText, icon: Icon, iconCl }) => (
-          <div key={label} className="flex items-center gap-3 px-4 py-3 rounded-xl border bg-card hover:shadow-sm transition-shadow">
-            <Icon className={`w-5 h-5 flex-shrink-0 ${iconCl}`} />
-            <div className="flex-1 min-w-0">
-              <p className="text-[11px] text-muted-foreground font-medium">{label}</p>
-              <p className="text-xl font-bold leading-tight">{value}</p>
-            </div>
-            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${badge}`}>{badgeText}</span>
-          </div>
         ))}
       </div>
 
@@ -275,7 +243,7 @@ export default function DashboardPage() {
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-primary" /> Breakdown by Type
+                <BarChart3 className="w-4 h-4 text-primary" /> Recent Verifications by Type
               </CardTitle>
             </CardHeader>
             <CardContent className="pt-0 space-y-3">

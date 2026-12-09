@@ -36,6 +36,7 @@ class VerificationType(str, enum.Enum):
     RECRUITER = "recruiter"
     OFFER_LETTER = "offer_letter"
     WEBSITE = "website"
+    EMAIL = "email"
 
 
 class Verification(Base):

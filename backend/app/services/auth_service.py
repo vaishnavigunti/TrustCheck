@@ -1,7 +1,7 @@
 """Authentication service."""
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -154,7 +154,7 @@ class AuthService:
         token = result.scalar_one_or_none()
 
         if token:
-            token.revoked_at = datetime.utcnow()
+            token.revoked_at = datetime.now(timezone.utc)
             token.revoked_by_ip = ip_address
             await db.flush()
 
@@ -199,7 +199,7 @@ class AuthService:
             raise AuthenticationError("Refresh token is revoked or expired")
 
         # Revoke old token
-        stored_token.revoked_at = datetime.utcnow()
+        stored_token.revoked_at = datetime.now(timezone.utc)
         stored_token.revoked_by_ip = ip_address
 
         # Generate new tokens
@@ -282,7 +282,7 @@ class AuthService:
     ) -> None:
         """Store refresh token hash in database."""
         token_hash = self._hash_token(token)
-        expires_at = datetime.utcnow() + timedelta(
+        expires_at = datetime.now(timezone.utc) + timedelta(
             days=self.settings.refresh_token_expire_days
         )
 
@@ -311,7 +311,7 @@ class AuthService:
         tokens = result.scalars().all()
 
         for token in tokens:
-            token.revoked_at = datetime.utcnow()
+            token.revoked_at = datetime.now(timezone.utc)
 
         await db.flush()
 

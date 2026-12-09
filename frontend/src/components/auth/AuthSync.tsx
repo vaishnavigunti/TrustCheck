@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { setSessionCookie } from '@/lib/api';
 import { useAuthStore } from '@/store/auth';
 
 export function AuthSync() {
@@ -9,11 +10,7 @@ export function AuthSync() {
   useEffect(() => {
     if (!hasHydrated) return;
 
-    if (accessToken) {
-      document.cookie = `access_token=${accessToken}; path=/; max-age=900; samesite=lax`;
-    } else {
-      document.cookie = 'access_token=; path=/; max-age=0';
-    }
+    setSessionCookie(accessToken);
   }, [accessToken, hasHydrated]);
 
   return null;

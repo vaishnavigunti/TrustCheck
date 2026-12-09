@@ -120,7 +120,7 @@ export default function HistoryPage() {
             <div className="divide-y">
               {verifications.map((v) => {
                 const cfg = statusConfig[v.status] || statusConfig.pending;
-                const name = v.company_name || v.target_url || 'Unknown';
+                const name = v.company_name || v.target_url || (v.verification_type === 'email' ? 'Email verification' : 'Unknown');
                 return (
                   <div key={v.id} className="flex items-center justify-between px-5 py-3.5 hover:bg-accent/30 transition-colors group">
                     <div className="flex items-center gap-3 min-w-0">

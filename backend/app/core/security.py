@@ -2,6 +2,7 @@
 Security utilities for authentication and password handling.
 """
 
+import secrets
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Union
@@ -82,6 +83,7 @@ def create_public_report_token(
         "report_id": report_id,
         "exp": expire,
         "type": "public_report",
+        "jti": secrets.token_urlsafe(16),
     }
     encoded_jwt = jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
     return encoded_jwt

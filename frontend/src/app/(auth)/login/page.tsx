@@ -21,11 +21,6 @@ export default function LoginPage() {
     clearError();
     try {
       await login(formData);
-      const stored = localStorage.getItem('auth-storage');
-      if (stored) {
-        const token = JSON.parse(stored)?.state?.accessToken;
-        if (token) document.cookie = `access_token=${token}; path=/; max-age=900; samesite=lax`;
-      }
       router.push('/dashboard');
     } catch (err) {
       // Error handled by store
@@ -53,16 +48,9 @@ export default function LoginPage() {
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {error && (
-                <div className="flex flex-col gap-1.5 p-3 text-sm text-destructive bg-destructive/10 rounded-lg">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-                    <span>{error}</span>
-                  </div>
-                  {(error.toLowerCase().includes('server') || error.toLowerCase().includes('connect')) && (
-                    <p className="text-xs text-muted-foreground pl-6">
-                      Make sure the backend is running: <code className="bg-muted px-1 rounded">uvicorn main:app --reload</code>
-                    </p>
-                  )}
+                <div role="alert" className="flex items-start gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-lg">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  <span>{error}</span>
                 </div>
               )}
 

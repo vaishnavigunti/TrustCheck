@@ -3,20 +3,26 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+import { setSessionCookie } from '@/lib/api';
 import { authApi } from '@/lib/auth';
 import { AuthUser, LoginRequest, RegisterRequest, User } from '@/types/auth';
 
 /** Robustly extract the human-readable error message from any axios error shape. */
 function extractErrorMessage(error: any, fallback: string): string {
+  const unavailable = 'Unable to reach TrustCheck right now. Please try again shortly.';
   // No response at all = network/server-down error
   if (!error?.response) {
     if (error?.message === 'Network Error' || error?.code === 'ERR_NETWORK') {
-      return 'Cannot connect to the server. Make sure the backend is running on port 8000.';
+      return unavailable;
     }
     return error?.message || fallback;
   }
 
   const data = error.response?.data;
+  if ([502, 503, 504].includes(error.response.status) ||
+      (error.response.status === 404 && typeof data === 'string')) {
+    return unavailable;
+  }
   if (!data) return fallback;
 
   // TrustCheck custom format:  { error: { message: "..." } }
@@ -84,10 +90,7 @@ export const useAuthStore = create<AuthState>()(
             refreshToken: response.tokens.refresh_token,
           };
           set(newState);
-          // Set cookie for middleware
-          if (typeof document !== 'undefined') {
-            document.cookie = `access_token=${response.tokens.access_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
-          }
+          setSessionCookie(response.tokens.access_token);
         } catch (error: any) {
           set({
             error: extractErrorMessage(error, 'Login failed'),
@@ -110,10 +113,7 @@ export const useAuthStore = create<AuthState>()(
             refreshToken: response.tokens.refresh_token,
           };
           set(newState);
-          // Set cookie for middleware
-          if (typeof document !== 'undefined') {
-            document.cookie = `access_token=${response.tokens.access_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
-          }
+          setSessionCookie(response.tokens.access_token);
         } catch (error: any) {
           set({
             error: extractErrorMessage(error, 'Registration failed'),
@@ -131,10 +131,7 @@ export const useAuthStore = create<AuthState>()(
         } catch (error) {
           // Ignore logout errors
         } finally {
-          // Clear cookie
-          if (typeof document !== 'undefined') {
-            document.cookie = 'access_token=; path=/; max-age=0; SameSite=Lax';
-          }
+          setSessionCookie(null);
           set({
             user: null,
             isAuthenticated: false,

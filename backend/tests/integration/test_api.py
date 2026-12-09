@@ -1,12 +1,36 @@
 """Integration tests for API endpoints."""
 
 import uuid
+from io import BytesIO
 
 import pytest
+from reportlab.pdfgen.canvas import Canvas
 
 
 def _unique_email() -> str:
     return f"test_{uuid.uuid4().hex[:10]}@example.com"
+
+
+@pytest.fixture
+def offer_letter_upload(client):
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": _unique_email(), "password": "Str0ngPass!23", "full_name": "PDF Test"},
+    )
+    assert response.status_code == 201, response.text
+    headers = {"Authorization": f"Bearer {response.json()['tokens']['access_token']}"}
+
+    buffer = BytesIO()
+    letter = Canvas(buffer)
+    letter.drawString(72, 720, "Test internship offer letter for the position of Software Engineering Intern.")
+    letter.save()
+    response = client.post(
+        "/api/v1/verifications/upload",
+        headers=headers,
+        files={"file": ("offer.pdf", buffer.getvalue(), "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    return headers, {"verification_type": "offer_letter", "file_id": response.json()["file_id"]}
 
 
 def test_health_check(client):
@@ -92,7 +116,74 @@ def test_token_rotation_revokes_old_refresh_token(client):
     assert reuse.status_code == 401, reuse.text
 
 
-async def test_report_generation_is_serializable():
+def test_verify_offer_letter_from_pdf_alone(client, offer_letter_upload):
+    headers, verification = offer_letter_upload
+    response = client.post(
+        "/api/v1/verifications/",
+        headers=headers,
+        json={**verification, "company_name": "Example Test Company"},
+    )
+    assert response.status_code == 201, response.text
+
+    details = client.get(f"/api/v1/verifications/{response.json()['id']}", headers=headers)
+    assert details.status_code == 200, details.text
+    assert details.json()["status"] == "completed"
+    assert details.json()["pdf_extracted_data"] is not None
+    assert {finding["category"] for finding in details.json()["findings"]} == {"pdf"}
+
+    duplicate = client.post("/api/v1/verifications/", headers=headers, json=verification)
+    assert duplicate.status_code == 409, duplicate.text
+
+    missing = client.post(
+        "/api/v1/verifications/",
+        headers=headers,
+        json={**verification, "file_id": str(uuid.uuid4())},
+    )
+    assert missing.status_code == 404, missing.text
+
+
+def test_report_share_links_download_without_authentication(client, offer_letter_upload):
+    headers, verification = offer_letter_upload
+    started = client.post("/api/v1/verifications/", headers=headers, json=verification)
+    assert started.status_code == 201, started.text
+    report = client.post(
+        "/api/v1/reports/",
+        headers=headers,
+        json={"verification_id": started.json()["id"]},
+    )
+    assert report.status_code == 201, report.text
+    report_id = report.json()["id"]
+
+    urls = set()
+    for _ in range(2):
+        share = client.post(
+            f"/api/v1/reports/{report_id}/share",
+            headers=headers,
+            json={"report_id": report_id},
+        )
+        assert share.status_code == 200, share.text
+        assert len(share.json()["token"]) <= 255
+        url = share.json()["share_url"]
+        urls.add(url)
+
+        download = client.get(url)
+        assert download.status_code == 200, download.text
+        assert download.headers["content-type"] == "application/pdf"
+        assert download.content.startswith(b"%PDF-")
+
+    assert len(urls) == 2
+
+
+@pytest.fixture
+async def isolated_async_database_pool():
+    from app.core.database import async_engine
+
+    yield
+    # This test uses the pytest event loop. Subsequent TestClient tests use their own.
+    await async_engine.dispose()
+
+
+async def test_report_generation_is_serializable(isolated_async_database_pool):
     """Generating a report returns a fully-loaded, serializable Report.
 
     Regression: server-default timestamps (created_at/updated_at) were not

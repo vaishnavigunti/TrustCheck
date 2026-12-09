@@ -7,6 +7,12 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 // How long the session-present cookie lives (matches backend refresh window).
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
 
+export function setSessionCookie(accessToken: string | null): void {
+  if (typeof document === 'undefined') return;
+  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `access_token=${accessToken ?? ''}; path=/; max-age=${accessToken ? SESSION_MAX_AGE : 0}; SameSite=Lax${secure}`;
+}
+
 export const api: AxiosInstance = axios.create({
   baseURL: `${API_BASE_URL}/api/v1`,
   headers: {
@@ -48,14 +54,14 @@ function persistTokens(accessToken: string, refreshToken?: string): void {
   } catch {
     // ignore write errors
   }
-  document.cookie = `access_token=${accessToken}; path=/; max-age=${SESSION_MAX_AGE}; SameSite=Lax`;
+  setSessionCookie(accessToken);
 }
 
 /** Wipe all client-side auth state (used when the session is truly gone). */
 function clearSession(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem('auth-storage');
-  document.cookie = 'access_token=; path=/; max-age=0; SameSite=Lax';
+  setSessionCookie(null);
 }
 
 // Request interceptor - attach Bearer token

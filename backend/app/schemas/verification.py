@@ -132,6 +132,23 @@ class FileUploadResponse(BaseModel):
     mime_type: str
 
 
+MAX_EMAIL_BYTES = 1024 * 1024
+MAX_EMAIL_TEXT = 60_000
+
+
+class EmailVerificationInput(BaseModel):
+    """Either an original message or the details copied from a message."""
+
+    original_base64: Optional[str] = Field(None, max_length=4 * ((MAX_EMAIL_BYTES + 2) // 3))
+    sender: Optional[str] = Field(None, max_length=320)
+    reply_to: Optional[str] = Field(None, max_length=320)
+    subject: Optional[str] = Field(None, max_length=998)
+    body: Optional[str] = Field(None, max_length=MAX_EMAIL_TEXT)
+    expected_domain: Optional[str] = Field(None, max_length=253)
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
 class StartVerificationRequest(BaseModel):
     """Request to start verification with optional file."""
 
@@ -140,6 +157,7 @@ class StartVerificationRequest(BaseModel):
     recruiter_email: Optional[str] = Field(None, max_length=255)
     company_name: Optional[str] = Field(None, max_length=255)
     file_id: Optional[UUID] = None  # Optional uploaded file ID
+    email_message: Optional[EmailVerificationInput] = None
 
 
 # Update forward references

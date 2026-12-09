@@ -1,5 +1,6 @@
 """Reports API routes."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -153,13 +154,12 @@ async def download_report(
 )
 async def share_report(
     report_id: UUID,
+    request: Request,
     data: SharedReportCreateRequest,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-    request: Request = None,
 ) -> SharedReportResponse:
     """Create a public shareable link for a report."""
-    from datetime import datetime, timedelta
     from sqlalchemy import select
 
     # Verify report exists and belongs to user
@@ -177,29 +177,25 @@ async def share_report(
             detail="Not authorized to share this report",
         )
 
-    # Create signed token
-    token = create_public_report_token(str(report_id), expires_delta=timedelta(days=data.expires_days))
+    expires_in = timedelta(days=data.expires_days)
+    token = create_public_report_token(str(report_id), expires_delta=expires_in)
 
     # Create shared report record
     shared = SharedReport(
         report_id=report_id,
         token=token,
-        expires_at=datetime.utcnow() + timedelta(days=data.expires_days),
-        created_by_ip=request.client.host if request else None,
+        expires_at=datetime.now(timezone.utc) + expires_in,
+        created_by_ip=request.client.host if request.client else None,
     )
     db.add(shared)
     await db.flush()
-
-    # Generate share URL
-    base_url = str(request.base_url) if request else ""
-    share_url = f"{base_url}public/reports/{token}"
 
     return SharedReportResponse(
         id=shared.id,
         report_id=shared.report_id,
         token=shared.token,
         expires_at=shared.expires_at,
-        share_url=share_url,
+        share_url=str(request.url_for("access_shared_report", token=token)),
         accessed_count=shared.accessed_count,
         is_active=shared.is_active,
     )
@@ -214,7 +210,7 @@ async def access_shared_report(
     db: AsyncSession = Depends(get_db_session),
 ) -> FileResponse:
     """Access a report via public share token."""
-    from sqlalchemy import select
+    from sqlalchemy import select, update
 
     # Verify token
     payload = verify_token(token, expected_type="public_report")
@@ -223,8 +219,6 @@ async def access_shared_report(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired share link",
         )
-
-    report_id = payload.get("report_id")
 
     # Find shared report record
     result = await db.execute(
@@ -241,14 +235,13 @@ async def access_shared_report(
             detail="Share link has expired or been revoked",
         )
 
-    # Update access count
-    shared.record_access()
+    if payload.get("report_id") != str(shared.report_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired share link",
+        )
 
-    # Get report
-    result = await db.execute(
-        select(Report).where(Report.id == report_id)
-    )
-    report = result.scalar_one_or_none()
+    report = await db.get(Report, shared.report_id)
 
     if not report or report.status.value != "completed":
         raise NotFoundError("Report not found or not ready")
@@ -257,8 +250,17 @@ async def access_shared_report(
     if not file_path.exists():
         raise NotFoundError("Report file not found")
 
+    await db.execute(
+        update(SharedReport)
+        .where(SharedReport.id == shared.id)
+        .values(
+            accessed_count=SharedReport.accessed_count + 1,
+            last_accessed_at=datetime.now(timezone.utc),
+        )
+    )
+
     return FileResponse(
         path=str(file_path),
-        filename=f"TrustCheck_Report.pdf",
+        filename="TrustCheck_Report.pdf",
         media_type="application/pdf",
     )

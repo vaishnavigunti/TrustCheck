@@ -20,6 +20,7 @@ from app.services.verification import (
     SSLVerifier,
     WebsiteAnalyzer,
 )
+from app.services.verification.evidence_builder import EvidenceFinding
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,7 @@ class VerificationService:
         db: AsyncSession,
         verification: Verification,
         pdf_path: Optional[str] = None,
+        email_findings: Optional[list[EvidenceFinding]] = None,
     ) -> Verification:
         """Run complete verification process."""
         start_time = time.time()
@@ -61,26 +63,26 @@ class VerificationService:
         self._timeline_counter = 0
 
         try:
-            # Step 1: Domain Verification
-            await self._run_domain_check(db, verification)
+            if email_findings is None:
+                await self._run_domain_check(db, verification)
+                await self._run_ssl_check(db, verification)
+                await self._run_dns_check(db, verification)
+                await self._run_website_analysis(db, verification)
+            else:
+                for finding in email_findings:
+                    self.evidence_builder.add_finding(finding)
+                await self._add_timeline_entry(
+                    db, verification, TimelineEventType.EMAIL_VERIFICATION,
+                    "Email review", "Reviewed sender details, links, and message warning signs.",
+                )
 
-            # Step 2: SSL Verification
-            await self._run_ssl_check(db, verification)
-
-            # Step 3: DNS Verification
-            await self._run_dns_check(db, verification)
-
-            # Step 4: Website Analysis (if domain accessible)
-            await self._run_website_analysis(db, verification)
-
-            # Step 5: PDF Analysis (if PDF provided)
             if pdf_path:
                 await self._run_pdf_analysis(db, verification, pdf_path)
 
-            # Step 6: Cross-validate findings
-            await self._run_cross_validation(db, verification)
-
-            # Save all findings
+            await self._add_timeline_entry(
+                db, verification, TimelineEventType.CROSS_VALIDATION,
+                "Evidence compiled", f"Collected {len(self.evidence_builder.get_findings())} findings.",
+            )
             await self._save_findings(db, verification)
 
             # Mark as completed
@@ -110,7 +112,7 @@ class VerificationService:
     ) -> None:
         """Run domain verification."""
         step_start = time.time()
-        target = verification.target_url or verification.company_name
+        target = verification.target_url
 
         if not target:
             return
@@ -248,33 +250,6 @@ class VerificationService:
             duration_ms=int((time.time() - step_start) * 1000),
         )
 
-    async def _run_cross_validation(
-        self,
-        db: AsyncSession,
-        verification: Verification,
-    ) -> None:
-        """Cross-validate findings between different sources."""
-        step_start = time.time()
-
-        # Get findings for cross-validation
-        findings = self.evidence_builder.get_findings()
-
-        # Look for email domain mismatches
-        domain_findings = [f for f in findings if f.category.value == "domain"]
-        email_findings = [f for f in findings if f.category.value == "email"]
-
-        # This is where we'd add complex cross-validation logic
-        # For now, just add a timeline entry
-
-        await self._add_timeline_entry(
-            db,
-            verification,
-            TimelineEventType.CROSS_VALIDATION,
-            "Cross-Validation",
-            f"Validated {len(findings)} findings across sources",
-            duration_ms=int((time.time() - step_start) * 1000),
-        )
-
     async def _save_findings(
         self,
         db: AsyncSession,
@@ -348,6 +323,7 @@ verification_service = VerificationService()
 async def run_verification_in_background(
     verification_id: UUID,
     pdf_path: Optional[str] = None,
+    email_findings: Optional[list[EvidenceFinding]] = None,
 ) -> None:
     """Run a verification in its own DB session (used as a background task).
 
@@ -370,4 +346,4 @@ async def run_verification_in_background(
 
         # run_verification handles its own error capture (marks FAILED).
         service = VerificationService()
-        await service.run_verification(db, verification, pdf_path)
+        await service.run_verification(db, verification, pdf_path, email_findings)

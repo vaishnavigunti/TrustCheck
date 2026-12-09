@@ -2,37 +2,73 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Building2, UserCheck, FileText, Globe, Upload, X, ArrowRight, Loader2, AlertTriangle } from 'lucide-react';
+import { Building2, UserCheck, FileText, Globe, Mail, Upload, X, ArrowRight, Loader2, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
-type VerifType = 'company' | 'recruiter' | 'offer_letter' | 'website';
+type VerifType = 'email' | 'company' | 'recruiter' | 'offer_letter' | 'website';
+type EmailSource = 'paste' | 'file';
+
+const emailInputClass = 'w-full px-3 py-2.5 border rounded-lg bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30';
 
 const types: { id: VerifType; label: string; desc: string; icon: React.ElementType; emoji: string; hint: string }[] = [
-  { id: 'company',      label: 'Company',      emoji: '🏢', desc: 'Verify company legitimacy and registration',   icon: Building2, hint: 'We check domain age, SSL certificate, DNS records, and website legitimacy signals.' },
-  { id: 'recruiter',    label: 'Recruiter',    emoji: '👤', desc: 'Validate recruiter identity and email domain', icon: UserCheck, hint: 'We verify the email domain matches the company and check for known spam patterns.' },
-  { id: 'offer_letter', label: 'Offer Letter', emoji: '📄', desc: 'Analyse an uploaded offer letter PDF',        icon: FileText,  hint: 'Upload a PDF offer letter — we extract and cross-check company details, salary data, and document authenticity.' },
-  { id: 'website',      label: 'Website',      emoji: '🌐', desc: 'Perform full trust and security analysis',    icon: Globe,     hint: 'Full DNS, SSL, WHOIS, and content trust analysis for any website URL.' },
+  { id: 'email', label: 'Email', emoji: '✉️', desc: 'Check a message you received', icon: Mail, hint: 'Review the sender, reported authentication, linked domains, and signs of a job scam.' },
+  { id: 'company', label: 'Company', emoji: '🏢', desc: 'Check a company’s web presence', icon: Building2, hint: 'We review domain registration data, DNS, HTTPS, and website content for the URL you enter.' },
+  { id: 'recruiter', label: 'Recruiter', emoji: '👤', desc: 'Inspect a recruiter’s email domain', icon: UserCheck, hint: 'We check the mail and authentication records for the domain in the recruiter’s address.' },
+  { id: 'offer_letter', label: 'Offer Letter', emoji: '📄', desc: 'Extract details from a PDF', icon: FileText, hint: 'We extract details such as company name, contact information, role, and salary when available.' },
+  { id: 'website', label: 'Website', emoji: '🌐', desc: 'Review website and domain signals', icon: Globe, hint: 'We review domain registration data, DNS, HTTPS, and website content for the URL you enter.' },
 ];
+
+async function encodeEmailFile(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += 16_384) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 16_384)));
+  }
+  return btoa(chunks.join(''));
+}
 
 export default function VerifyPage() {
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [verType, setVerType] = useState<VerifType>('company');
+  const [verType, setVerType] = useState<VerifType>('email');
   const [formData, setFormData] = useState({ target_url: '', recruiter_email: '', company_name: '' });
   const [file, setFile] = useState<File | null>(null);
+  const [emailSource, setEmailSource] = useState<EmailSource>('paste');
+  const [emailFile, setEmailFile] = useState<File | null>(null);
+  const [emailForm, setEmailForm] = useState({ sender: '', reply_to: '', subject: '', body: '', expected_domain: '' });
 
   const selected = types.find((t) => t.id === verType)!;
+  const checksMessage = verType === 'email';
+  const needsUrl = verType === 'company' || verType === 'website';
+  const needsEmail = verType === 'recruiter';
+  const needsPdf = verType === 'offer_letter';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
+    if (needsPdf && !file) {
+      setError('Upload an offer letter PDF to start verification.');
+      return;
+    }
+    if (checksMessage && emailSource === 'file' &&
+        (!emailFile || !emailFile.name.toLowerCase().endsWith('.eml') || emailFile.size > 1024 * 1024 || emailFile.size === 0)) {
+      setError('Choose an original .eml email file up to 1 MB.');
+      return;
+    }
     setError(null);
+    setIsLoading(true);
 
     try {
+      let emailMessage;
+      if (checksMessage) {
+        const expectedDomain = emailForm.expected_domain.trim() || undefined;
+        emailMessage = emailSource === 'file' && emailFile
+          ? { original_base64: await encodeEmailFile(emailFile), expected_domain: expectedDomain }
+          : { ...emailForm, expected_domain: expectedDomain };
+      }
       let fileId = null;
       if (file) {
         const fd = new FormData();
@@ -43,23 +79,23 @@ export default function VerifyPage() {
 
       const res = await api.post('/verifications/', {
         verification_type: verType,
-        target_url: formData.target_url || undefined,
-        recruiter_email: formData.recruiter_email || undefined,
+        target_url: needsUrl || needsPdf ? formData.target_url || undefined : undefined,
+        recruiter_email: needsEmail ? formData.recruiter_email || undefined : undefined,
         company_name: formData.company_name || undefined,
         file_id: fileId,
+        email_message: emailMessage,
       });
 
       router.push(`/verify/${res.data.id}`);
     } catch (err: any) {
-      setError(err.response?.data?.error?.message || err.response?.data?.detail || 'Verification failed. Please try again.');
+      const detail = err.response?.data?.detail;
+      setError(err.response?.data?.error?.message ||
+        (Array.isArray(detail) ? detail[0]?.msg : detail) ||
+        'Verification failed. Please try again.');
     } finally {
       setIsLoading(false);
     }
   };
-
-  const needsUrl = verType === 'company' || verType === 'website';
-  const needsEmail = verType === 'recruiter';
-  const needsPdf = verType === 'offer_letter';
 
   return (
     <div className="max-w-3xl mx-auto space-y-6 animate-in">
@@ -70,11 +106,12 @@ export default function VerifyPage() {
       </div>
 
       {/* Type selector — larger premium cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {types.map(({ id, label, desc, emoji }) => (
           <button
             key={id}
             type="button"
+            aria-pressed={verType === id}
             onClick={() => { setVerType(id); setError(null); }}
             className={cn(
               'flex flex-col items-start gap-3 p-4 rounded-2xl border-2 text-left transition-all duration-150 cursor-pointer',
@@ -114,10 +151,73 @@ export default function VerifyPage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="flex items-start gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-lg">
+              <div role="alert" className="flex items-start gap-2 p-3 text-sm text-destructive bg-destructive/10 rounded-lg">
                 <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                 {error}
               </div>
+            )}
+
+            {checksMessage && (
+              <fieldset className="space-y-4">
+                <legend className="text-sm font-semibold">Message source</legend>
+                <div className="flex flex-wrap gap-4 text-sm">
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="email-source" checked={emailSource === 'paste'}
+                      onChange={() => { setEmailSource('paste'); setError(null); }} />
+                    Paste message
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="email-source" checked={emailSource === 'file'}
+                      onChange={() => { setEmailSource('file'); setError(null); }} />
+                    Upload original email
+                  </label>
+                </div>
+                {emailSource === 'file' ? (
+                  <label className="block space-y-1.5 text-sm">
+                    <span className="font-medium">Original email (.eml)</span>
+                    <input type="file" accept=".eml,message/rfc822" className={emailInputClass}
+                      onChange={(e) => setEmailFile(e.target.files?.[0] || null)} />
+                    <span className="block text-xs text-muted-foreground">
+                      Up to 1 MB. In Gmail, open the message and choose More, then Download message.
+                    </span>
+                    {emailFile && <span className="block text-xs">{emailFile.name}</span>}
+                  </label>
+                ) : (
+                  <>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1.5 text-sm">
+                        <span className="font-medium">From address</span>
+                        <input type="email" required maxLength={320} placeholder="recruiter@example.com"
+                          className={emailInputClass} value={emailForm.sender}
+                          onChange={(e) => setEmailForm({ ...emailForm, sender: e.target.value })} />
+                      </label>
+                      <label className="block space-y-1.5 text-sm">
+                        <span className="font-medium">Reply-to address (optional)</span>
+                        <input type="email" maxLength={320} className={emailInputClass} value={emailForm.reply_to}
+                          onChange={(e) => setEmailForm({ ...emailForm, reply_to: e.target.value })} />
+                      </label>
+                    </div>
+                    <label className="block space-y-1.5 text-sm">
+                      <span className="font-medium">Subject (optional)</span>
+                      <input maxLength={998} className={emailInputClass} value={emailForm.subject}
+                        onChange={(e) => setEmailForm({ ...emailForm, subject: e.target.value })} />
+                    </label>
+                    <label className="block space-y-1.5 text-sm">
+                      <span className="font-medium">Message body</span>
+                      <textarea required rows={6} maxLength={60_000} className={emailInputClass} value={emailForm.body}
+                        onChange={(e) => setEmailForm({ ...emailForm, body: e.target.value })} />
+                    </label>
+                  </>
+                )}
+                <label className="block space-y-1.5 text-sm">
+                  <span className="font-medium">Official company domain (optional)</span>
+                  <input maxLength={253} placeholder="example.com" className={emailInputClass}
+                    value={emailForm.expected_domain}
+                    onChange={(e) => setEmailForm({ ...emailForm, expected_domain: e.target.value })} />
+                  <span className="block text-xs text-muted-foreground">Use the domain you found independently.</span>
+                </label>
+                <p className="text-xs text-muted-foreground">Message wording checks look for English phrases. History saves the findings and discards the submitted email.</p>
+              </fieldset>
             )}
 
             {(needsUrl || verType === 'offer_letter') && (
@@ -172,7 +272,7 @@ export default function VerifyPage() {
                     <Upload className="w-6 h-6 text-muted-foreground" />
                     <span className="text-sm text-muted-foreground">Click to upload PDF</span>
                     <span className="text-xs text-muted-foreground">Max 10MB</span>
-                    <input type="file" accept=".pdf" className="hidden" required={needsPdf} onChange={(e) => setFile(e.target.files?.[0] || null)} />
+                    <input type="file" accept=".pdf" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
                   </label>
                 ) : (
                   <div className="flex items-center gap-3 p-3 border rounded-lg bg-muted/30">

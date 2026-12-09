@@ -1,6 +1,8 @@
 """Centralized error handlers for API."""
 
 from fastapi import Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -46,6 +48,18 @@ async def validation_exception_handler(
 ) -> JSONResponse:
     """Handle validation errors."""
     return await trustcheck_exception_handler(request, exc)
+
+
+async def request_validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if request.url.path.rstrip("/") != "/api/v1/verifications":
+        return await request_validation_exception_handler(request, exc)
+
+    # Verification input can include a private email. Do not echo submitted fields.
+    errors = [
+        {key: error[key] for key in ("loc", "type", "msg")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": errors})
 
 
 async def authentication_exception_handler(
@@ -96,6 +110,7 @@ async def unhandled_exception_handler(
 def setup_exception_handlers(app) -> None:
     """Register all exception handlers with FastAPI app."""
     app.add_exception_handler(ValidationError, validation_exception_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_handler)
     app.add_exception_handler(AuthenticationError, authentication_exception_handler)
     app.add_exception_handler(AuthorizationError, trustcheck_exception_handler)
     app.add_exception_handler(NotFoundError, not_found_exception_handler)

@@ -10,6 +10,7 @@ import { api } from '@/lib/api';
 
 interface Verification {
   id: string;
+  verification_type: string;
   status: string;
   target_url?: string;
   company_name?: string;
@@ -23,10 +24,12 @@ interface Verification {
 interface Finding {
   id: string;
   category: string;
+  check_name: string;
   severity: 'passed' | 'warning' | 'critical' | 'info';
   title: string;
   description?: string;
   recommendation?: string;
+  evidence?: Record<string, unknown>;
 }
 
 interface TimelineEvent {
@@ -46,9 +49,14 @@ function calcTrustScore(findings: Finding[]) {
   return Math.round(score * 10) / 10;
 }
 
-function getVerdict(score: number, status: string) {
+function getVerdict(score: number | null, status: string, documentOnly: boolean) {
   if (status === 'failed') return { label: 'Check failed', sub: 'Could not complete the verification.', color: 'text-gray-600', bg: 'bg-gray-50 border-gray-200', ring: 'text-gray-400' };
-  if (score >= 8)  return { label: 'Looks Legitimate', sub: 'Our checks found no significant red flags. This appears to be a genuine opportunity.', color: 'text-green-700', bg: 'bg-green-50 border-green-200', ring: 'text-green-500' };
+  if (score === null) return {
+    label: documentOnly ? 'Document checks only' : 'No findings available',
+    sub: documentOnly ? 'Review the PDF findings. Add a company website in a new verification to check the organization.' : 'Try again with a company website or recruiter email.',
+    color: 'text-gray-600', bg: 'bg-gray-50 border-gray-200', ring: 'text-gray-400',
+  };
+  if (score >= 8)  return { label: 'Few red flags found', sub: 'Review the findings and confirm the offer with the company before acting on it.', color: 'text-green-700', bg: 'bg-green-50 border-green-200', ring: 'text-green-500' };
   if (score >= 5)  return { label: 'Exercise Caution', sub: 'Some warning signs were detected. Verify further before sharing personal details.', color: 'text-amber-700', bg: 'bg-amber-50 border-amber-200', ring: 'text-amber-500' };
   return           { label: 'Likely Fraudulent', sub: 'Multiple red flags detected. This may be a scam. Do not proceed.', color: 'text-red-700', bg: 'bg-red-50 border-red-200', ring: 'text-red-500' };
 }
@@ -145,13 +153,27 @@ export default function VerificationResultPage() {
   }
 
   const isRunning = verification.status === 'pending' || verification.status === 'in_progress';
-  const findings  = verification.findings || [];
+  const emailCheck = verification.verification_type === 'email';
+  const assessment = verification.findings?.find(f => f.check_name === 'email_assessment');
+  const findings = (verification.findings || []).filter(f => f.check_name !== 'email_assessment');
   const passed    = findings.filter(f => f.severity === 'passed').length;
   const warnings  = findings.filter(f => f.severity === 'warning').length;
   const critical  = findings.filter(f => f.severity === 'critical').length;
-  const score     = isRunning ? null : calcTrustScore(findings);
-  const verdict   = score !== null ? getVerdict(score, verification.status) : null;
-  const name      = verification.company_name || verification.target_url || verification.recruiter_email || 'Unknown';
+  const documentOnly = !emailCheck && !verification.target_url && !verification.recruiter_email;
+  const score = verification.status === 'completed' && !emailCheck && !documentOnly && findings.length > 0
+    ? calcTrustScore(findings)
+    : null;
+  const fallbackVerdict = getVerdict(score, verification.status, documentOnly);
+  const outcome = assessment?.evidence?.outcome;
+  const verdict = emailCheck && verification.status === 'completed' && assessment ? {
+    ...fallbackVerdict,
+    label: assessment.title,
+    sub: assessment.description,
+    color: outcome === 'suspicious' ? 'text-amber-800' : 'text-gray-700',
+    bg: outcome === 'suspicious' ? 'bg-amber-50 border-amber-200' : 'bg-gray-50 border-gray-200',
+  } : fallbackVerdict;
+  const name = verification.company_name || verification.target_url || verification.recruiter_email ||
+    (emailCheck ? 'Email verification' : 'Offer letter');
 
   return (
     <div className="max-w-3xl mx-auto space-y-5 animate-in">
@@ -173,23 +195,21 @@ export default function VerificationResultPage() {
           <Loader2 className="w-10 h-10 animate-spin text-primary mx-auto mb-4" />
           <h2 className="text-xl font-bold mb-1">Running checks…</h2>
           <p className="text-muted-foreground text-sm">This page updates automatically. Hang tight.</p>
-          <div className="mt-4 flex justify-center gap-1">
-            {['Domain', 'SSL', 'DNS', 'Website'].map((s) => (
-              <span key={s} className="px-2 py-0.5 rounded-full bg-muted text-xs text-muted-foreground">{s}</span>
-            ))}
-          </div>
         </div>
-      ) : score !== null && verdict && (
+      ) : (
         <div className={`rounded-2xl border p-8 ${verdict.bg}`}>
           <div className="flex flex-col sm:flex-row items-center gap-6">
             {/* Score ring */}
-            <div className="flex-shrink-0 text-center">
-              <div className={`w-28 h-28 rounded-full border-8 ${verdict.ring} border-current flex flex-col items-center justify-center`}>
-                <span className={`text-4xl font-black ${verdict.color}`}>{score}</span>
-                <span className={`text-xs font-semibold ${verdict.color} -mt-1`}>/10</span>
+            {score !== null && (
+              <div className="flex-shrink-0 text-center">
+                <div className={`w-28 h-28 rounded-full border-8 ${verdict.ring} border-current flex flex-col items-center justify-center`}>
+                  <span className={`text-4xl font-black ${verdict.color}`}>{score}</span>
+                  <span className={`text-xs font-semibold ${verdict.color} -mt-1`}>/10</span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-2">Trust Score</p>
+                <p className="max-w-36 text-xs text-muted-foreground mt-1">−2.5 per critical finding<br />−0.8 per warning</p>
               </div>
-              <p className="text-xs text-muted-foreground mt-2">Trust Score</p>
-            </div>
+            )}
             {/* Verdict */}
             <div className="text-center sm:text-left flex-1">
               <p className={`text-2xl font-black mb-1 ${verdict.color}`}>{verdict.label}</p>
@@ -239,7 +259,7 @@ export default function VerificationResultPage() {
 
         {findings.length === 0 ? (
           <div className="rounded-xl border bg-card p-8 text-center text-muted-foreground text-sm">
-            No findings yet — checks still running.
+            {isRunning ? 'Checks are still running.' : 'No findings were recorded.'}
           </div>
         ) : (
           <div className="space-y-2">
